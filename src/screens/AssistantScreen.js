@@ -1,6 +1,9 @@
 /**
  * Assistant Screen - Personal chat with KAI
- * Talk to KAI about anything: emails, tasks, reminders, research
+ * Features:
+ * - Keyboard properly pushes input up
+ * - Chat history persisted in AsyncStorage
+ * - Clean message UI
  */
 import React, { useState, useRef, useEffect } from "react";
 import {
@@ -14,9 +17,11 @@ import {
   ActivityIndicator,
   StyleSheet,
   Animated,
+  Keyboard,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { sendMessage } from "../services/api";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { sendMessage, KAI_BASE_URL } from "../services/api";
 
 const T = {
   bg: "#0A0A0A",
@@ -30,7 +35,11 @@ const T = {
   dim: "#444444",
   green: "#00C851",
   border: "#2A2A2A",
+  red: "#FF4444",
 };
+
+const CHAT_STORAGE_KEY = "kai_chat_history";
+const MAX_STORED_MESSAGES = 200;
 
 const QUICK_PROMPTS = [
   "What's the market like right now?",
@@ -42,18 +51,18 @@ const QUICK_PROMPTS = [
 const Message = ({ item }) => {
   const isKai = item.role === "kai";
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(10)).current;
+  const slideAnim = useRef(new Animated.Value(8)).current;
 
   useEffect(() => {
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 300,
+        duration: 250,
         useNativeDriver: true,
       }),
       Animated.timing(slideAnim, {
         toValue: 0,
-        duration: 300,
+        duration: 250,
         useNativeDriver: true,
       }),
     ]).start();
@@ -89,28 +98,78 @@ const Message = ({ item }) => {
 };
 
 export default function AssistantScreen() {
-  const [messages, setMessages] = useState([
-    {
-      id: "0",
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [showQuickPrompts, setShowQuickPrompts] = useState(true);
+  const flatListRef = useRef(null);
+
+  // Load chat history on mount
+  useEffect(() => {
+    loadChatHistory();
+  }, []);
+
+  const loadChatHistory = async () => {
+    try {
+      const stored = await AsyncStorage.getItem(CHAT_STORAGE_KEY);
+      if (stored) {
+        const history = JSON.parse(stored);
+        setMessages(history);
+        setShowQuickPrompts(history.length <= 1);
+      } else {
+        // First time — show welcome message
+        const welcome = {
+          id: "0",
+          role: "kai",
+          text: "Hey! I'm KAI, your personal AI assistant. I can help you with trading analysis, draft emails, plan your day, do research — basically anything you need. What's on your mind?",
+          time: new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        };
+        setMessages([welcome]);
+        await AsyncStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify([welcome]));
+      }
+    } catch (e) {
+      console.log("Chat history load error:", e);
+    }
+  };
+
+  const saveChatHistory = async (msgs) => {
+    try {
+      // Keep only last MAX_STORED_MESSAGES messages
+      const toStore = msgs.slice(-MAX_STORED_MESSAGES);
+      await AsyncStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(toStore));
+    } catch (e) {
+      console.log("Chat history save error:", e);
+    }
+  };
+
+  const clearChatHistory = async () => {
+    const welcome = {
+      id: Date.now().toString(),
       role: "kai",
-      text: "Hey! I'm KAI, your personal AI assistant. I can help you with trading analysis, draft emails, plan your day, do research — basically anything you need. What's on your mind?",
+      text: "Chat cleared! Fresh start. What do you need?",
       time: new Date().toLocaleTimeString([], {
         hour: "2-digit",
         minute: "2-digit",
       }),
-    },
-  ]);
-  const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
-  const flatListRef = useRef(null);
+    };
+    setMessages([welcome]);
+    setShowQuickPrompts(true);
+    await AsyncStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify([welcome]));
+  };
 
   const scrollToBottom = () => {
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
   };
 
   const handleSend = async (text) => {
-    const msgText = text || input.trim();
+    const msgText = (text || input).trim();
     if (!msgText || loading) return;
+
+    Keyboard.dismiss();
+    setShowQuickPrompts(false);
 
     const userMsg = {
       id: Date.now().toString(),
@@ -121,39 +180,47 @@ export default function AssistantScreen() {
         minute: "2-digit",
       }),
     };
-    setMessages((prev) => [...prev, userMsg]);
+
+    const updatedMessages = [...messages, userMsg];
+    setMessages(updatedMessages);
     setInput("");
     setLoading(true);
+    saveChatHistory(updatedMessages);
     scrollToBottom();
 
     try {
       const data = await sendMessage(msgText);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: "kai",
-          text: data.kai,
-          time: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-        },
-      ]);
+      const kaiMsg = {
+        id: (Date.now() + 1).toString(),
+        role: "kai",
+        text: data.kai,
+        time: new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      };
+      const finalMessages = [...updatedMessages, kaiMsg];
+      setMessages(finalMessages);
+      saveChatHistory(finalMessages);
     } catch (e) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: "kai",
-          isError: true,
-          text: "Can't reach my server right now. Make sure the agent is running on your PC and you're on the same WiFi.",
-          time: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-        },
-      ]);
+      const backendError =
+        e?.response?.data?.detail ||
+        e?.response?.data?.error ||
+        e?.message ||
+        "unknown error";
+      const errMsg = {
+        id: (Date.now() + 1).toString(),
+        role: "kai",
+        isError: true,
+        text: `I couldn't get a reply from the backend right now.\nServer: ${KAI_BASE_URL}\nError: ${backendError}`,
+        time: new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      };
+      const finalMessages = [...updatedMessages, errMsg];
+      setMessages(finalMessages);
+      saveChatHistory(finalMessages);
     } finally {
       setLoading(false);
       scrollToBottom();
@@ -176,49 +243,56 @@ export default function AssistantScreen() {
             </View>
           </View>
         </View>
+        <TouchableOpacity onPress={clearChatHistory} style={styles.clearBtn}>
+          <Ionicons name="trash-outline" size={18} color={T.muted} />
+        </TouchableOpacity>
       </View>
 
-      {/* Messages */}
-      <FlatList
-        ref={flatListRef}
-        data={messages}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.messagesList}
-        renderItem={({ item }) => <Message item={item} />}
-        onContentSizeChange={scrollToBottom}
-      />
-
-      {/* Typing indicator */}
-      {loading && (
-        <View style={styles.typingRow}>
-          <View style={styles.typingBubble}>
-            <ActivityIndicator size="small" color={T.gold} />
-            <Text style={styles.typingText}>KAI is thinking...</Text>
-          </View>
-        </View>
-      )}
-
-      {/* Quick prompts - show only when no conversation yet */}
-      {messages.length <= 1 && !loading && (
-        <View style={styles.quickPromptsContainer}>
-          <Text style={styles.quickPromptsLabel}>Quick questions</Text>
-          <View style={styles.quickPromptsGrid}>
-            {QUICK_PROMPTS.map((prompt, i) => (
-              <TouchableOpacity
-                key={i}
-                style={styles.quickPrompt}
-                onPress={() => handleSend(prompt)}>
-                <Text style={styles.quickPromptText}>{prompt}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-      )}
-
-      {/* Input */}
+      {/* Messages + Input wrapped together in KeyboardAvoidingView */}
       <KeyboardAvoidingView
+        style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={90}>
+        keyboardVerticalOffset={Platform.OS === "ios" ? 90 : 0}>
+        {/* Messages List */}
+        <FlatList
+          ref={flatListRef}
+          data={messages}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.messagesList}
+          renderItem={({ item }) => <Message item={item} />}
+          onContentSizeChange={scrollToBottom}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          ListFooterComponent={
+            loading ? (
+              <View style={styles.typingRow}>
+                <View style={styles.typingBubble}>
+                  <ActivityIndicator size="small" color={T.gold} />
+                  <Text style={styles.typingText}>KAI is thinking...</Text>
+                </View>
+              </View>
+            ) : null
+          }
+        />
+
+        {/* Quick prompts */}
+        {showQuickPrompts && !loading && (
+          <View style={styles.quickPromptsContainer}>
+            <Text style={styles.quickPromptsLabel}>Try asking</Text>
+            <View style={styles.quickPromptsGrid}>
+              {QUICK_PROMPTS.map((prompt, i) => (
+                <TouchableOpacity
+                  key={i}
+                  style={styles.quickPrompt}
+                  onPress={() => handleSend(prompt)}>
+                  <Text style={styles.quickPromptText}>{prompt}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {/* Input bar */}
         <View style={styles.inputContainer}>
           <TextInput
             style={styles.input}
@@ -228,6 +302,11 @@ export default function AssistantScreen() {
             placeholderTextColor={T.dim}
             multiline
             maxLength={1000}
+            onFocus={() => {
+              scrollToBottom();
+              setTimeout(() => scrollToBottom(), 200);
+              setTimeout(() => scrollToBottom(), 500);
+            }}
           />
           <TouchableOpacity
             style={[
@@ -250,6 +329,8 @@ export default function AssistantScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: T.bg },
+  flex: { flex: 1 },
+
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -279,6 +360,8 @@ const styles = StyleSheet.create({
   },
   onlineDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: T.green },
   onlineText: { fontSize: 12, color: T.muted },
+  clearBtn: { padding: 8 },
+
   messagesList: { padding: 16, paddingBottom: 8 },
   messageRow: {
     flexDirection: "row",
@@ -288,6 +371,7 @@ const styles = StyleSheet.create({
   },
   messageRowKai: {},
   messageRowUser: { flexDirection: "row-reverse" },
+
   avatar: {
     width: 32,
     height: 32,
@@ -298,6 +382,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   avatarText: { fontSize: 14, fontWeight: "800", color: "#000" },
+
   bubble: {
     maxWidth: "78%",
     borderRadius: 20,
@@ -315,7 +400,7 @@ const styles = StyleSheet.create({
     borderColor: T.border,
   },
   bubbleUser: { backgroundColor: T.gold, borderBottomRightRadius: 4 },
-  bubbleError: { borderColor: "#FF4444", borderWidth: 1 },
+  bubbleError: { borderColor: T.red, borderWidth: 1 },
   bubbleText: { fontSize: 15, color: T.text, lineHeight: 22 },
   bubbleTextUser: { color: "#000", fontWeight: "500" },
   bubbleTime: {
@@ -325,7 +410,8 @@ const styles = StyleSheet.create({
     alignSelf: "flex-end",
   },
   bubbleTimeUser: { color: "rgba(0,0,0,0.4)" },
-  typingRow: { paddingHorizontal: 16, paddingBottom: 6 },
+
+  typingRow: { paddingHorizontal: 16, paddingBottom: 8 },
   typingBubble: {
     flexDirection: "row",
     alignItems: "center",
@@ -339,12 +425,14 @@ const styles = StyleSheet.create({
     borderColor: T.border,
   },
   typingText: { color: T.muted, fontSize: 13 },
-  quickPromptsContainer: { padding: 16, paddingTop: 0 },
+
+  quickPromptsContainer: { paddingHorizontal: 16, paddingBottom: 8 },
   quickPromptsLabel: {
-    fontSize: 12,
+    fontSize: 11,
     color: T.muted,
     marginBottom: 8,
     letterSpacing: 0.5,
+    textTransform: "uppercase",
   },
   quickPromptsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   quickPrompt: {
@@ -356,11 +444,13 @@ const styles = StyleSheet.create({
     borderColor: T.border,
   },
   quickPromptText: { fontSize: 13, color: T.muted },
+
   inputContainer: {
     flexDirection: "row",
     alignItems: "flex-end",
     gap: 10,
     padding: 12,
+    paddingBottom: Platform.OS === "android" ? 35 : 12,
     backgroundColor: T.surface,
     borderTopWidth: 1,
     borderTopColor: T.border,

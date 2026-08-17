@@ -1,20 +1,41 @@
 /**
  * src/services/api.js
  * All API calls to the KAI backend.
- * Change KAI_BASE_URL to your PC's local IP address.
+ *
+ * To change the server URL:
+ * 1. Update "kaiServerUrl" in app.json
+ * 2. Run: eas build -p android --profile preview
+ *
+ * OR for quick testing just change the fallback URL below.
  */
 
 import axios from "axios";
+import Constants from "expo-constants";
 
-// ⚠️ CHANGE THIS to your PC's IP address
-// Run 'ipconfig' in Command Prompt to find it
-// Example: 'http://192.168.1.105:8000'
-export const KAI_BASE_URL = "http://10.234.62.153:8000";
+// Read `extra` from multiple Expo runtime shapes (dev, preview, production).
+const EXTRA =
+  Constants.expoConfig?.extra ||
+  Constants.manifest2?.extra ||
+  Constants.manifest?.extra ||
+  {};
+
+const SERVER_URL =
+  EXTRA.kaiServerUrl ||
+  process.env.EXPO_PUBLIC_KAI_SERVER_URL ||
+  "https://kai-backend.fly.dev";
+
+export const KAI_BASE_URL = SERVER_URL;
+const KAI_API_KEY = EXTRA.kaiApiKey || "";
+const API_TIMEOUT_MS = Number(EXTRA.apiTimeoutMs) || 12000;
 
 const api = axios.create({
   baseURL: KAI_BASE_URL,
-  timeout: 30000,
+  timeout: API_TIMEOUT_MS,
 });
+
+if (KAI_API_KEY) {
+  api.defaults.headers.common["X-API-Key"] = KAI_API_KEY;
+}
 
 // ─── KAI Chat ────────────────────────────────────────────────────────────────
 
@@ -27,6 +48,26 @@ export const sendMessage = async (message) => {
 
 export const getStatus = async () => {
   const res = await api.get("/status");
+  return res.data;
+};
+
+export const getHealth = async () => {
+  const res = await api.get("/health");
+  return res.data;
+};
+
+export const getControls = async () => {
+  const res = await api.get("/controls");
+  return res.data;
+};
+
+export const setApprovalsEnabled = async (enabled) => {
+  const res = await api.post("/controls/approvals", { enabled });
+  return res.data;
+};
+
+export const getMetrics = async () => {
+  const res = await api.get("/metrics");
   return res.data;
 };
 
@@ -74,6 +115,18 @@ export const getHistory = async () => {
   return res.data;
 };
 
+export const getTradeInsights = async () => {
+  const res = await api.get("/kai/performance/insights");
+  return res.data;
+};
+
+export const getWeeklyCheckpoint = async (refresh = false) => {
+  const res = await api.get(
+    `/kai/performance/weekly-checkpoint?refresh=${refresh ? "true" : "false"}`,
+  );
+  return res.data;
+};
+
 export const getLogs = async (lines = 50) => {
   const res = await api.get(`/logs?lines=${lines}`);
   return res.data;
@@ -84,8 +137,14 @@ export const getLogs = async (lines = 50) => {
 export const registerPushToken = async (token) => {
   try {
     const res = await api.post("/notify/token", { token });
+    console.log("Push token registered on backend:", res.data);
     return res.data;
   } catch (e) {
-    console.log("Push token registration failed:", e.message);
+    // Log more details for debugging (network errors, server response body, etc.)
+    console.log(
+      "Push token registration failed:",
+      e?.response?.data || e.message || e,
+    );
+    throw e;
   }
 };

@@ -43,7 +43,7 @@ const T = {
   border: "#2A2A2A",
 };
 
-const SignalCard = ({ item, onApprove, onReject }) => {
+const SignalCard = ({ item, onApprove, onReject, approvalsEnabled }) => {
   const isBuy = item.signal === "BUY";
   const isSell = item.signal === "SELL";
   const isWait = item.signal === "WAIT";
@@ -182,7 +182,11 @@ const SignalCard = ({ item, onApprove, onReject }) => {
             <Text style={styles.rejectBtnText}>Skip</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.approveBtn}
+            style={[
+              styles.approveBtn,
+              !approvalsEnabled && styles.approveBtnDisabled,
+            ]}
+            disabled={!approvalsEnabled}
             onPress={() => onApprove(item.symbol)}>
             <Ionicons name="checkmark" size={18} color="#000" />
             <Text style={styles.approveBtnText}>Place Trade</Text>
@@ -234,9 +238,16 @@ export default function SignalsScreen() {
 
   const loadData = async () => {
     try {
-      const [sugg, stat] = await Promise.all([getSuggestions(), getStatus()]);
-      setSuggestions(sugg.suggestions || []);
-      setStatus(stat);
+      const [suggRes, statRes] = await Promise.allSettled([
+        getSuggestions(),
+        getStatus(),
+      ]);
+      if (suggRes.status === "fulfilled") {
+        setSuggestions(suggRes.value?.suggestions || []);
+      }
+      if (statRes.status === "fulfilled") {
+        setStatus(statRes.value || null);
+      }
     } catch (e) {
     } finally {
       setLoading(false);
@@ -290,6 +301,7 @@ export default function SignalsScreen() {
   const pendingCount = suggestions.filter(
     (s) => s.status === "PENDING_APPROVAL",
   ).length;
+  const approvalsEnabled = status?.approvals_enabled !== false;
 
   return (
     <View style={styles.container}>
@@ -339,6 +351,15 @@ export default function SignalsScreen() {
         </View>
       )}
 
+      {!approvalsEnabled && (
+        <View style={styles.emergencyBanner}>
+          <Ionicons name="alert-circle-outline" size={16} color={T.red} />
+          <Text style={styles.emergencyText}>
+            Emergency mode is enabled. Trade approvals are temporarily disabled.
+          </Text>
+        </View>
+      )}
+
       {/* Content */}
       {loading ? (
         <View style={styles.loadingContainer}>
@@ -377,6 +398,7 @@ export default function SignalsScreen() {
               item={item}
               onApprove={handleApprove}
               onReject={handleReject}
+              approvalsEnabled={approvalsEnabled}
             />
           )}
         />
@@ -422,6 +444,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: T.border,
   },
+  emergencyBanner: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    backgroundColor: T.redDim,
+    borderWidth: 1,
+    borderColor: T.red,
+    borderRadius: 10,
+    padding: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  emergencyText: { color: T.text, fontSize: 12, flex: 1 },
   stripItem: { flex: 1, alignItems: "center", gap: 4 },
   stripPair: { fontSize: 11, color: T.muted, fontWeight: "600" },
   stripSignal: { fontSize: 13, fontWeight: "800", letterSpacing: 0.5 },
@@ -554,6 +589,9 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     borderRadius: 14,
     backgroundColor: T.gold,
+  },
+  approveBtnDisabled: {
+    opacity: 0.45,
   },
   approveBtnText: { color: "#000", fontWeight: "800", fontSize: 15 },
   statusBanner: {

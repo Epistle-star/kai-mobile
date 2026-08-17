@@ -19,8 +19,14 @@ import {
   getSuggestions,
   getStatus,
   triggerScan,
+  getHealth,
+  setApprovalsEnabled,
 } from "../services/api";
 import { THEME, SIGNAL_COLOR, SIGNAL_BG } from "../theme";
+import Constants from "expo-constants";
+
+const DEFAULT_INTERVAL_MIN =
+  Number(Constants.expoConfig?.extra?.checkIntervalMinutes) || 30;
 
 export default function DashboardScreen() {
   const [account, setAccount] = useState(null);
@@ -29,6 +35,9 @@ export default function DashboardScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [health, setHealth] = useState(null);
+  const [serverOnline, setServerOnline] = useState(true);
+  const [controlsBusy, setControlsBusy] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -36,16 +45,35 @@ export default function DashboardScreen() {
 
   const loadData = async () => {
     try {
-      const [acc, sugg, stat] = await Promise.all([
+      const [accRes, suggRes, statRes, hlthRes] = await Promise.allSettled([
         getAccount(),
         getSuggestions(),
         getStatus(),
+        getHealth(),
       ]);
-      setAccount(acc);
-      setSuggestions(sugg.suggestions || []);
-      setStatus(stat);
+
+      if (accRes.status === "fulfilled") {
+        setAccount(accRes.value || null);
+      }
+      if (suggRes.status === "fulfilled") {
+        setSuggestions(suggRes.value?.suggestions || []);
+      }
+      if (statRes.status === "fulfilled") {
+        setStatus(statRes.value || null);
+      }
+      if (hlthRes.status === "fulfilled") {
+        setHealth(hlthRes.value || null);
+      }
+
+      const hasAnySuccess =
+        accRes.status === "fulfilled" ||
+        suggRes.status === "fulfilled" ||
+        statRes.status === "fulfilled" ||
+        hlthRes.status === "fulfilled";
+      setServerOnline(hasAnySuccess);
     } catch (e) {
       console.log("Dashboard load error:", e.message);
+      setServerOnline(false);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -83,6 +111,26 @@ export default function DashboardScreen() {
   const balance = account?.balance || 0;
   const profit = account?.profit || 0;
   const profitPositive = profit >= 0;
+  const approvalsEnabled = status?.approvals_enabled !== false;
+  const lastChecked = status?.last_checked
+    ? new Date(status.last_checked)
+    : null;
+  const staleThresholdMs = DEFAULT_INTERVAL_MIN * 2 * 60 * 1000;
+  const isStale = lastChecked
+    ? Date.now() - lastChecked.getTime() > staleThresholdMs
+    : false;
+
+  const toggleEmergencyMode = async () => {
+    setControlsBusy(true);
+    try {
+      await setApprovalsEnabled(!approvalsEnabled);
+      await loadData();
+    } catch (e) {
+      console.log("Control toggle error:", e.message);
+    } finally {
+      setControlsBusy(false);
+    }
+  };
 
   return (
     <View style={styles.container}>
@@ -101,17 +149,55 @@ export default function DashboardScreen() {
             <Text style={styles.headerSub}>Good day 👋</Text>
             <Text style={styles.headerTitle}>KAI Dashboard</Text>
           </View>
-          <TouchableOpacity
-            style={[styles.scanBtn, scanning && styles.scanBtnActive]}
-            onPress={handleScan}
-            disabled={scanning}>
-            {scanning ? (
-              <ActivityIndicator size="small" color={THEME.gold} />
-            ) : (
-              <Ionicons name="scan-outline" size={20} color={THEME.gold} />
-            )}
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <View
+              style={[
+                styles.healthBadge,
+                serverOnline ? styles.healthOnline : styles.healthOffline,
+              ]}>
+              <Text style={styles.healthBadgeText}>
+                {serverOnline ? "ONLINE" : "OFFLINE"}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.scanBtn, scanning && styles.scanBtnActive]}
+              onPress={handleScan}
+              disabled={scanning}>
+              {scanning ? (
+                <ActivityIndicator size="small" color={THEME.gold} />
+              ) : (
+                <Ionicons name="scan-outline" size={20} color={THEME.gold} />
+              )}
+            </TouchableOpacity>
+          </View>
         </View>
+
+        {!serverOnline && (
+          <View style={styles.reconnectBanner}>
+            <Ionicons
+              name="cloud-offline-outline"
+              size={16}
+              color={THEME.red}
+            />
+            <Text style={styles.reconnectText}>
+              Server unreachable. Pull to refresh after reconnecting.
+            </Text>
+          </View>
+        )}
+
+        {isStale && (
+          <View style={styles.staleBanner}>
+            <Ionicons
+              name="alert-circle-outline"
+              size={16}
+              color={THEME.yellow}
+            />
+            <Text style={styles.staleText}>
+              Signal data is stale. Last scan is older than{" "}
+              {DEFAULT_INTERVAL_MIN * 2} minutes.
+            </Text>
+          </View>
+        )}
 
         {/* Account Card */}
         {account ? (
@@ -119,7 +205,7 @@ export default function DashboardScreen() {
             <View style={styles.accountCardTop}>
               <Text style={styles.accountLabel}>Account Balance</Text>
               <View style={styles.accountBadge}>
-                <Text style={styles.accountBadgeText}>DEMO</Text>
+                <Text style={styles.accountBadgeText}>REAL</Text>
               </View>
             </View>
             <Text style={styles.balanceAmount}>
@@ -158,7 +244,7 @@ export default function DashboardScreen() {
           <View style={styles.errorCard}>
             <Ionicons name="warning-outline" size={24} color={THEME.yellow} />
             <Text style={styles.errorText}>
-              Can't reach MT5. Is the agent running?
+              Can't reach Deriv. Is the agent running?
             </Text>
           </View>
         )}
@@ -214,6 +300,39 @@ export default function DashboardScreen() {
                 {status?.pending_approvals || 0}
               </Text>
             </View>
+            <View style={styles.statusRow}>
+              <Text style={styles.statusLabel}>Push Devices</Text>
+              <Text style={styles.statusValue}>{health?.push_tokens ?? 0}</Text>
+            </View>
+            <View style={styles.statusRow}>
+              <Text style={styles.statusLabel}>Approvals</Text>
+              <Text
+                style={[
+                  styles.statusValue,
+                  { color: approvalsEnabled ? THEME.green : THEME.red },
+                ]}>
+                {approvalsEnabled ? "Enabled" : "Disabled"}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[
+                styles.emergencyBtn,
+                approvalsEnabled
+                  ? styles.emergencyEnable
+                  : styles.emergencyDisable,
+              ]}
+              onPress={toggleEmergencyMode}
+              disabled={controlsBusy}>
+              {controlsBusy ? (
+                <ActivityIndicator size="small" color={THEME.text} />
+              ) : (
+                <Text style={styles.emergencyBtnText}>
+                  {approvalsEnabled
+                    ? "Enable Emergency Mode"
+                    : "Disable Emergency Mode"}
+                </Text>
+              )}
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -299,6 +418,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 20,
   },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   headerSub: { fontSize: 13, color: THEME.textMuted, marginBottom: 2 },
   headerTitle: {
     fontSize: 26,
@@ -317,6 +441,50 @@ const styles = StyleSheet.create({
     borderColor: THEME.border,
   },
   scanBtnActive: { borderColor: THEME.gold },
+  healthBadge: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  healthOnline: {
+    backgroundColor: THEME.greenDim,
+    borderColor: THEME.green,
+  },
+  healthOffline: {
+    backgroundColor: THEME.redDim,
+    borderColor: THEME.red,
+  },
+  healthBadgeText: {
+    color: THEME.text,
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.7,
+  },
+  reconnectBanner: {
+    marginBottom: 12,
+    backgroundColor: THEME.redDim,
+    borderColor: THEME.red,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  reconnectText: { color: THEME.text, fontSize: 12, flex: 1 },
+  staleBanner: {
+    marginBottom: 12,
+    backgroundColor: THEME.yellowDim,
+    borderColor: THEME.yellow,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  staleText: { color: THEME.text, fontSize: 12, flex: 1 },
 
   // Account card
   accountCard: {
@@ -408,6 +576,27 @@ const styles = StyleSheet.create({
   statusValue: { fontSize: 14, fontWeight: "600", color: THEME.text },
   statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
   statusBadgeText: { fontSize: 11, fontWeight: "700", letterSpacing: 1 },
+  emergencyBtn: {
+    marginTop: 4,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  emergencyEnable: {
+    backgroundColor: THEME.redDim,
+    borderWidth: 1,
+    borderColor: THEME.red,
+  },
+  emergencyDisable: {
+    backgroundColor: THEME.greenDim,
+    borderWidth: 1,
+    borderColor: THEME.green,
+  },
+  emergencyBtnText: {
+    color: THEME.text,
+    fontSize: 12,
+    fontWeight: "700",
+  },
 
   // Pair cards
   pairCard: {

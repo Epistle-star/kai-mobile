@@ -1,6 +1,6 @@
 /**
  * src/screens/ActivityScreen.js
- * Trade history and agent activity logs.
+ * Trade history and agent activity logs — fixed log object handling.
  */
 
 import React, { useState, useEffect } from "react";
@@ -14,12 +14,67 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { getHistory, getLogs } from "../services/api";
-import { THEME } from "../theme";
 
-export default function ActivityScreen() {
+const T = {
+  bg: "#0A0A0A",
+  surface: "#141414",
+  card: "#1C1C1C",
+  gold: "#D4AF37",
+  goldDim: "rgba(212,175,55,0.12)",
+  text: "#FFFFFF",
+  muted: "#888888",
+  dim: "#444444",
+  green: "#00C851",
+  greenDim: "rgba(0,200,81,0.12)",
+  red: "#FF4444",
+  redDim: "rgba(255,68,68,0.12)",
+  yellow: "#FFB300",
+  border: "#2A2A2A",
+};
+
+// Safely convert a log entry (string or object) to display text
+const logToText = (line) => {
+  if (!line) return "";
+  if (typeof line === "string") return line;
+  if (typeof line === "object") {
+    const time = line.time
+      ? new Date(line.time).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      : "";
+    const level = line.level || "INFO";
+    const msg = line.message || JSON.stringify(line);
+    return `${time} [${level}] ${msg}`;
+  }
+  return String(line);
+};
+
+const getLogColor = (text) => {
+  if (text.includes("ERROR")) return T.red;
+  if (text.includes("WARNING") || text.includes("WARN")) return T.yellow;
+  if (text.includes("KAI:")) return T.gold;
+  if (
+    text.includes("connected") ||
+    text.includes("Signal") ||
+    text.includes("cycle complete")
+  )
+    return T.green;
+  return T.muted;
+};
+
+const getLogBorderColor = (text) => {
+  if (text.includes("ERROR")) return T.red;
+  if (text.includes("WARNING")) return T.yellow;
+  if (text.includes("KAI:")) return T.gold;
+  return T.border;
+};
+
+export default function ActivityScreen({ onOpenTradeInsights }) {
   const [history, setHistory] = useState([]);
   const [logs, setLogs] = useState([]);
-  const [tab, setTab] = useState("trades"); // 'trades' | 'logs'
+  const [tab, setTab] = useState("trades");
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -28,7 +83,7 @@ export default function ActivityScreen() {
 
   const loadData = async () => {
     try {
-      const [hist, logData] = await Promise.all([getHistory(), getLogs(30)]);
+      const [hist, logData] = await Promise.all([getHistory(), getLogs(50)]);
       setHistory(hist.trades || []);
       setLogs(logData.logs || []);
     } catch (e) {
@@ -43,23 +98,23 @@ export default function ActivityScreen() {
     loadData();
   };
 
-  const getLogColor = (line) => {
-    if (line.includes("[ERROR]")) return THEME.red;
-    if (line.includes("[WARNING]")) return THEME.yellow;
-    if (line.includes("Signal:") || line.includes("connected"))
-      return THEME.green;
-    if (line.includes("KAI:")) return THEME.gold;
-    return THEME.textMuted;
-  };
-
   return (
     <View style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Activity</Text>
-        <TouchableOpacity onPress={onRefresh}>
-          <Ionicons name="refresh-outline" size={22} color={THEME.gold} />
-        </TouchableOpacity>
+        <View style={styles.headerActions}>
+          <TouchableOpacity
+            onPress={onOpenTradeInsights}
+            style={styles.insightsBtn}
+            disabled={!onOpenTradeInsights}>
+            <Ionicons name="stats-chart-outline" size={18} color={T.gold} />
+            <Text style={styles.insightsBtnText}>Insights</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onRefresh} style={styles.refreshBtn}>
+            <Ionicons name="refresh-outline" size={22} color={T.gold} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Tabs */}
@@ -67,6 +122,11 @@ export default function ActivityScreen() {
         <TouchableOpacity
           style={[styles.tab, tab === "trades" && styles.tabActive]}
           onPress={() => setTab("trades")}>
+          <Ionicons
+            name={tab === "trades" ? "receipt" : "receipt-outline"}
+            size={15}
+            color={tab === "trades" ? T.gold : T.muted}
+          />
           <Text
             style={[styles.tabText, tab === "trades" && styles.tabTextActive]}>
             Trade History
@@ -75,6 +135,11 @@ export default function ActivityScreen() {
         <TouchableOpacity
           style={[styles.tab, tab === "logs" && styles.tabActive]}
           onPress={() => setTab("logs")}>
+          <Ionicons
+            name={tab === "logs" ? "terminal" : "terminal-outline"}
+            size={15}
+            color={tab === "logs" ? T.gold : T.muted}
+          />
           <Text
             style={[styles.tabText, tab === "logs" && styles.tabTextActive]}>
             Agent Logs
@@ -88,118 +153,134 @@ export default function ActivityScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            tintColor={THEME.gold}
+            tintColor={T.gold}
           />
         }>
         {tab === "trades" ? (
-          <>
-            {history.length === 0 ? (
-              <View style={styles.emptyContainer}>
-                <Ionicons
-                  name="receipt-outline"
-                  size={48}
-                  color={THEME.textDim}
-                />
-                <Text style={styles.emptyTitle}>No Trade History Yet</Text>
-                <Text style={styles.emptySubtitle}>
-                  Executed trades will appear here
-                </Text>
-              </View>
-            ) : (
-              history.map((trade, i) => {
-                const isBuy =
-                  trade.direction === "BUY" || trade.signal === "BUY";
-                const profit = trade.profit;
-                return (
-                  <View key={i} style={styles.tradeCard}>
-                    <View style={styles.tradeHeader}>
-                      <View style={styles.tradeLeft}>
-                        <View
-                          style={[
-                            styles.tradeBadge,
-                            {
-                              backgroundColor: isBuy
-                                ? THEME.greenDim
-                                : THEME.redDim,
-                            },
-                          ]}>
-                          <Text
-                            style={[
-                              styles.tradeBadgeText,
-                              {
-                                color: isBuy ? THEME.green : THEME.red,
-                              },
-                            ]}>
-                            {isBuy ? "BUY" : "SELL"}
-                          </Text>
-                        </View>
-                        <View>
-                          <Text style={styles.tradeSymbol}>{trade.symbol}</Text>
-                          <Text style={styles.tradeTime}>
-                            {trade.recorded_at
-                              ? new Date(trade.recorded_at).toLocaleDateString(
-                                  "en-US",
-                                  {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  },
-                                )
-                              : "--"}
-                          </Text>
-                        </View>
-                      </View>
-                      {profit != null && (
+          history.length === 0 ? (
+            <View style={styles.empty}>
+              <Ionicons name="receipt-outline" size={48} color={T.dim} />
+              <Text style={styles.emptyTitle}>No Trade History Yet</Text>
+              <Text style={styles.emptySub}>
+                Executed trades will appear here
+              </Text>
+            </View>
+          ) : (
+            history.map((trade, i) => {
+              const isBuy = trade.direction === "BUY" || trade.signal === "BUY";
+              const profit = trade.profit_loss ?? trade.profit;
+              return (
+                <View key={i} style={styles.tradeCard}>
+                  <View style={styles.tradeHeader}>
+                    <View style={styles.tradeLeft}>
+                      <View
+                        style={[
+                          styles.badge,
+                          { backgroundColor: isBuy ? T.greenDim : T.redDim },
+                        ]}>
                         <Text
                           style={[
-                            styles.tradeProfit,
+                            styles.badgeText,
+                            { color: isBuy ? T.green : T.red },
+                          ]}>
+                          {isBuy ? "BUY" : "SELL"}
+                        </Text>
+                      </View>
+                      <View>
+                        <Text style={styles.tradeSymbol}>{trade.symbol}</Text>
+                        <Text style={styles.tradeTime}>
+                          {trade.closed_at || trade.recorded_at || trade.time
+                            ? new Date(
+                                trade.closed_at ||
+                                  trade.recorded_at ||
+                                  trade.time,
+                              ).toLocaleDateString("en-US", {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "--"}
+                        </Text>
+                      </View>
+                    </View>
+                    {profit != null && (
+                      <Text
+                        style={[
+                          styles.profit,
+                          { color: profit >= 0 ? T.green : T.red },
+                        ]}>
+                        {profit >= 0 ? "+" : ""}
+                        {Number(profit).toFixed(2)}
+                      </Text>
+                    )}
+                  </View>
+                  <View style={styles.tradeDetails}>
+                    {trade.lot && (
+                      <Text style={styles.detailText}>Lot: {trade.lot}</Text>
+                    )}
+                    {trade.ticket && (
+                      <Text style={styles.detailText}>
+                        Ticket #{trade.ticket}
+                      </Text>
+                    )}
+                    {trade.outcome && (
+                      <View
+                        style={[
+                          styles.outcomeBadge,
+                          {
+                            backgroundColor:
+                              trade.outcome === "WIN"
+                                ? T.greenDim
+                                : trade.outcome === "LOSS"
+                                  ? T.redDim
+                                  : T.goldDim,
+                          },
+                        ]}>
+                        <Text
+                          style={[
+                            styles.outcomeText,
                             {
-                              color: profit >= 0 ? THEME.green : THEME.red,
+                              color:
+                                trade.outcome === "WIN"
+                                  ? T.green
+                                  : trade.outcome === "LOSS"
+                                    ? T.red
+                                    : T.gold,
                             },
                           ]}>
-                          {profit >= 0 ? "+" : ""}
-                          {profit?.toFixed(2)}
+                          {trade.outcome}
                         </Text>
-                      )}
-                    </View>
-                    <View style={styles.tradeDetails}>
-                      {trade.lot && (
-                        <Text style={styles.tradeDetailText}>
-                          {trade.lot} lots @ {trade.price}
-                        </Text>
-                      )}
-                      {trade.ticket && (
-                        <Text style={styles.tradeDetailText}>
-                          Ticket #{trade.ticket}
-                        </Text>
-                      )}
-                    </View>
+                      </View>
+                    )}
                   </View>
-                );
-              })
-            )}
-          </>
+                </View>
+              );
+            })
+          )
+        ) : logs.length === 0 ? (
+          <View style={styles.empty}>
+            <Ionicons name="terminal-outline" size={48} color={T.dim} />
+            <Text style={styles.emptyTitle}>No Logs Yet</Text>
+            <Text style={styles.emptySub}>Agent activity will appear here</Text>
+          </View>
         ) : (
           <View style={styles.logsContainer}>
-            {logs.length === 0 ? (
-              <View style={styles.emptyContainer}>
-                <Ionicons
-                  name="terminal-outline"
-                  size={48}
-                  color={THEME.textDim}
-                />
-                <Text style={styles.emptyTitle}>No Logs Yet</Text>
-              </View>
-            ) : (
-              [...logs].reverse().map((line, i) => (
-                <View key={i} style={styles.logLine}>
-                  <Text style={[styles.logText, { color: getLogColor(line) }]}>
-                    {line}
+            {[...logs].reverse().map((line, i) => {
+              const text = logToText(line);
+              return (
+                <View
+                  key={i}
+                  style={[
+                    styles.logLine,
+                    { borderLeftColor: getLogBorderColor(text) },
+                  ]}>
+                  <Text style={[styles.logText, { color: getLogColor(text) }]}>
+                    {text}
                   </Text>
                 </View>
-              ))
-            )}
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -208,53 +289,79 @@ export default function ActivityScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: THEME.bg },
+  container: { flex: 1, backgroundColor: T.bg },
   scroll: { padding: 16, paddingBottom: 32 },
 
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    padding: 16,
-    paddingBottom: 8,
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 12,
+    backgroundColor: T.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: T.border,
   },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 10 },
   headerTitle: {
     fontSize: 26,
     fontWeight: "800",
-    color: THEME.text,
+    color: T.text,
     letterSpacing: -0.5,
   },
+  refreshBtn: { padding: 6 },
+  insightsBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: T.border,
+    borderRadius: 9,
+    backgroundColor: T.card,
+  },
+  insightsBtnText: { color: T.gold, fontSize: 12, fontWeight: "700" },
 
   tabs: {
     flexDirection: "row",
-    marginHorizontal: 16,
-    marginBottom: 16,
-    backgroundColor: THEME.surface,
-    borderRadius: 12,
+    margin: 16,
+    marginBottom: 8,
+    backgroundColor: T.surface,
+    borderRadius: 14,
     padding: 4,
     borderWidth: 1,
-    borderColor: THEME.border,
+    borderColor: T.border,
   },
-  tab: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: "center" },
-  tabActive: { backgroundColor: THEME.card },
-  tabText: { fontSize: 14, fontWeight: "600", color: THEME.textMuted },
-  tabTextActive: { color: THEME.gold },
-
-  emptyContainer: {
+  tab: {
+    flex: 1,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingTop: 60,
+    paddingVertical: 10,
+    borderRadius: 10,
+    gap: 6,
+  },
+  tabActive: { backgroundColor: T.card },
+  tabText: { fontSize: 13, fontWeight: "600", color: T.muted },
+  tabTextActive: { color: T.gold },
+
+  empty: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingTop: 80,
     gap: 12,
   },
-  emptyTitle: { fontSize: 18, fontWeight: "700", color: THEME.text },
-  emptySubtitle: { fontSize: 14, color: THEME.textMuted, textAlign: "center" },
+  emptyTitle: { fontSize: 18, fontWeight: "700", color: T.text },
+  emptySub: { fontSize: 14, color: T.muted, textAlign: "center" },
 
   tradeCard: {
-    backgroundColor: THEME.surface,
+    backgroundColor: T.surface,
     borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: THEME.border,
+    borderColor: T.border,
     marginBottom: 10,
   },
   tradeHeader: {
@@ -263,22 +370,30 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   tradeLeft: { flexDirection: "row", alignItems: "center", gap: 10 },
-  tradeBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
-  tradeBadgeText: { fontSize: 12, fontWeight: "800", letterSpacing: 0.5 },
-  tradeSymbol: { fontSize: 15, fontWeight: "700", color: THEME.text },
-  tradeTime: { fontSize: 11, color: THEME.textMuted, marginTop: 2 },
-  tradeProfit: { fontSize: 18, fontWeight: "800" },
-  tradeDetails: { marginTop: 8, flexDirection: "row", gap: 12 },
-  tradeDetailText: { fontSize: 12, color: THEME.textMuted },
+  badge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+  badgeText: { fontSize: 12, fontWeight: "800", letterSpacing: 0.5 },
+  tradeSymbol: { fontSize: 15, fontWeight: "700", color: T.text },
+  tradeTime: { fontSize: 11, color: T.muted, marginTop: 2 },
+  profit: { fontSize: 18, fontWeight: "800" },
+  tradeDetails: {
+    marginTop: 10,
+    flexDirection: "row",
+    gap: 10,
+    alignItems: "center",
+    flexWrap: "wrap",
+  },
+  detailText: { fontSize: 12, color: T.muted },
+  outcomeBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
+  outcomeText: { fontSize: 11, fontWeight: "700" },
 
-  logsContainer: { gap: 2 },
+  logsContainer: { gap: 3 },
   logLine: {
-    backgroundColor: THEME.surface,
+    backgroundColor: T.surface,
     borderRadius: 6,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderLeftWidth: 2,
-    borderLeftColor: THEME.border,
+    paddingVertical: 7,
+    borderLeftWidth: 3,
+    borderLeftColor: T.border,
   },
-  logText: { fontSize: 11, fontFamily: "monospace", lineHeight: 16 },
+  logText: { fontSize: 11, fontFamily: "monospace", lineHeight: 17 },
 });
