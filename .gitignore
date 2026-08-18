@@ -1,1 +1,12 @@
 node_modules
+
+# local secrets / credentials
+google-services.json
+kai-trading-563d5-firebase-adminsdk-fbsvc-852e41078c.json
+.env
+.env.*
+*.pem
+
+# local build artifacts
+.expo/
+.expo-shared/
